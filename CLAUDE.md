@@ -17,6 +17,6 @@ Claude ist für die komplette Entwicklung von Ohrwurm zuständig (Auftrag Marcel
 ## Betrieb
 
 - Läuft auf **media-stack** als systemd-Dienst `ohrwurm.service`, nicht in Docker. Einstellungen per Drop-in (`systemctl edit ohrwurm`), Schlüssel in `/etc/ohrwurm/anschluesse.env` (600).
-- Einspielen und Testen auf dem Server macht die **Heimnetz-Sitzung**. Von hier aus: Code pushen und einen fertigen Prompt für Heimnetz liefern (Schritte, Prüfungen, Rückmeldung ohne Schlüssel).
+- Einspielen und Prüfen auf dem Server macht die Sitzung, die Ohrwurm entwickelt, selbst (seit 20.12.2026). Ablauf und Zugang stehen nicht hier (öffentliches Repo), sondern in der lokalen Sitzung bzw. im privaten Wissens-Repo.
 - Anschlüsse (Vorlagen in `anschluesse/`): Prowlarr (SABnzbd) zuerst, YouTube (yt-dlp) als Notlösung nach 6 h.
 - Oberfläche ist Ohrregal (eigenes Repo); Ohrwurm liefert nur die HTTP-Schnittstelle.
