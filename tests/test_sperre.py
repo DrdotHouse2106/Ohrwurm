@@ -10,9 +10,17 @@ class Test(unittest.TestCase):
         os.makedirs(self.tmp.name + "/m")
         self.s = Sammlung(self.tmp.name + "/d", [self.tmp.name + "/m"])
         self.los, self.drin = threading.Event(), threading.Event()
+        self.faeden = []
+
+    def nebenher(self, ziel, *args):
+        f = threading.Thread(target=ziel, args=args, daemon=True)
+        self.faeden.append(f)
+        f.start()
 
     def tearDown(self):
         self.los.set()
+        for f in self.faeden + [self.s._apple_lauf]:   # enden lassen, bevor die Datenbank verschwindet
+            f and f.join(5)
         self.tmp.cleanup()
 
     def langsam(self, ergebnis=None):
@@ -27,18 +35,18 @@ class Test(unittest.TestCase):
         """Wie ein Handler: Wunschliste und Stand müssen sofort kommen."""
         self.assertTrue(self.drin.wait(5), "Katalog-Anfrage wurde nie gestellt")
         fertig = threading.Event()
-        threading.Thread(target=lambda: (self.s.wuensche(), self.s.apple_stand(), fertig.set()), daemon=True).start()
+        self.nebenher(lambda: (self.s.wuensche(), self.s.apple_stand(), fertig.set()))
         self.assertTrue(fertig.wait(2), "Handler wartet auf die Sperre")
 
     def test_abgleich(self):
         self.s.erkennen = self.langsam()
-        threading.Thread(target=self.s.apple_lieder, args=([{"titel": "Bad", "kuenstler": "Michael Jackson"}],), daemon=True).start()
+        self.nebenher(self.s.apple_lieder, [{"titel": "Bad", "kuenstler": "Michael Jackson"}])
         self.antwortet()
 
     def test_neuheiten(self):
         self.s.db.execute("INSERT INTO folge VALUES ('1', 'X', 0, 0, '[]')")
         self.s._veroeffentlichungen = self.langsam([])
-        threading.Thread(target=self.s.pruefen, daemon=True).start()
+        self.nebenher(self.s.pruefen)
         self.antwortet()
 
     def test_katalog(self):
@@ -48,7 +56,7 @@ class Test(unittest.TestCase):
         k = self.s.katalog
         k._token = "t"
         with mock.patch("urllib.request.urlopen", self.langsam(Antwort(b'{"data": []}'))):
-            threading.Thread(target=k.hole, args=("/v1/catalog/de/songs/1",), daemon=True).start()
+            self.nebenher(k.hole, "/v1/catalog/de/songs/1")
             self.antwortet()
 
 
