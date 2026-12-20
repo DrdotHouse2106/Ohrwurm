@@ -36,10 +36,9 @@ def neuheiten_pruefen(s, stunden: int = 24):
 
 
 def kuenstler_json(s, kid: str) -> dict:
-    with s.sperre:
-        k, ansichten, lieder, rest = s.kuenstler_abgleich(kid)
-        gewuenscht = {w["isrc"] or w["apple_id"]: w["stand"] for w in s.wuensche()}
-        folge = next((f for f in s.gefolgt() if f["apple_id"] == kid), None)
+    k, ansichten, lieder, rest = s.kuenstler_abgleich(kid)   # Katalog ohne Sperre, Datenbank sperrt selbst
+    gewuenscht = {w["isrc"] or w["apple_id"]: w["stand"] for w in s.wuensche()}
+    folge = next((f for f in s.gefolgt() if f["apple_id"] == kid), None)
     je_album = {}
     for l in lieder:
         je_album.setdefault(l.heimat["id"], []).append(l)
@@ -78,8 +77,7 @@ def starten(s, port: int, zugang: str, adresse: str = "127.0.0.1"):
                     return self.antwort(200, {"wuensche": {st: len(s.wuensche(st)) for st in ("offen", "in_arbeit", "fehlgeschlagen", "erledigt")}})
                 if methode == "GET" and pfad == "/api/suche":
                     from urllib.parse import unquote_plus
-                    with s.sperre:
-                        return self.antwort(200, [{"id": k["id"], "name": k["attributes"]["name"]} for k in s.katalog.suche_kuenstler(unquote_plus(werte.get("name", "")))])
+                    return self.antwort(200, [{"id": k["id"], "name": k["attributes"]["name"]} for k in s.katalog.suche_kuenstler(unquote_plus(werte.get("name", "")))])
                 if methode == "GET" and (m := re.fullmatch(r"/api/kuenstler/(\d+)", pfad)):
                     return self.antwort(200, kuenstler_json(s, m[1]))
                 if methode == "GET" and pfad == "/api/wuensche":

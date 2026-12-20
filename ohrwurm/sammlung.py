@@ -1,4 +1,5 @@
-"""Kern: Abgleich, Wunschliste und Einsortieren. Alle Zugriffe auf die Datenbank laufen unter einer Sperre."""
+"""Kern: Abgleich, Wunschliste und Einsortieren. Alle Zugriffe auf die Datenbank laufen unter einer Sperre.
+Anfragen an den Apple-Katalog (Netz, bis 30 s) laufen nie unter der Sperre, sonst ist der Dienst so lange taub."""
 import json, os, re, sqlite3, threading, time, urllib.parse
 from . import abgleich, apple, bestand, eingang
 
@@ -20,7 +21,7 @@ class Sammlung:
         self.sperre = threading.RLock()
         self.musik, self.ablage, self.eingang = musik, ablage or musik[0], eingang_ordner
         self.ersetzen = os.environ.get("ERSETZEN", "aus").lower() in ("an", "ja", "1", "true")
-        self.katalog = apple.Katalog(self.db, land)
+        self.katalog = apple.Katalog(self.db, land, sperre=self.sperre)
         self.bei_neuem_wunsch = []   # Rückrufe (Anschlüsse, Meldung nach außen)
         bestand.vorbereiten(self.db)
         self.db.execute("""CREATE TABLE IF NOT EXISTS wunsch (id INTEGER PRIMARY KEY, isrc TEXT, stand TEXT, text TEXT,
@@ -104,7 +105,8 @@ class Sammlung:
 
     def _dateien(self, bedingung: str, werte: tuple) -> list[dict]:
         spalten = [s.strip() for s in bestand.SPALTEN.split(",")]
-        return [dict(zip(spalten, z)) for z in self.db.execute(f"SELECT {bestand.SPALTEN} FROM bestand WHERE {bedingung}", werte)]
+        with self.sperre:
+            return [dict(zip(spalten, z)) for z in self.db.execute(f"SELECT {bestand.SPALTEN} FROM bestand WHERE {bedingung}", werte)]
 
     def vorhanden(self, info: dict) -> list[dict]:
         if info.get("isrc") and (d := self._dateien("isrc = ?", (info["isrc"],))):
@@ -131,9 +133,9 @@ class Sammlung:
                 self.db.execute("INSERT INTO apple_lied (schluessel, daten, listen) VALUES (?,?,?) "
                                 "ON CONFLICT(schluessel) DO UPDATE SET listen = excluded.listen", (key, json.dumps(t), listen))
             self.db.commit()
-        if not (self._apple_lauf and self._apple_lauf.is_alive()):
-            self._apple_lauf = threading.Thread(target=self.apple_pruefen, daemon=True)
-            self._apple_lauf.start()
+            if not (self._apple_lauf and self._apple_lauf.is_alive()):
+                self._apple_lauf = threading.Thread(target=self.apple_pruefen, daemon=True)
+                self._apple_lauf.start()
         return self.apple_stand(listen=False)
 
     def apple_pruefen(self):
@@ -141,13 +143,14 @@ class Sammlung:
         while True:
             with self.sperre:
                 z = self.db.execute("SELECT schluessel, daten FROM apple_lied WHERE stand = 'offen' LIMIT 1").fetchone()
-                if not z:
-                    return
-                try:
-                    info = self.erkennen(json.loads(z[1]))
-                except Exception as f:   # Katalog nicht erreichbar: später erneut
-                    print(f"Apple-Mediathek: {f}", flush=True)
-                    return
+            if not z:
+                return
+            try:
+                info = self.erkennen(json.loads(z[1]))
+            except Exception as f:   # Katalog nicht erreichbar: später erneut
+                print(f"Apple-Mediathek: {f}", flush=True)
+                return
+            with self.sperre:
                 stand, pfad = "unklar", None
                 if info:
                     da = self.vorhanden(info)
@@ -196,23 +199,23 @@ class Sammlung:
 
     def wuenschen(self, art: str, apple_id: str) -> list[dict]:
         """art: lied | album | kuenstler. Legt je fehlendem Lied einen Wunsch an (ohne Doppelte)."""
+        k = self.katalog
+        if art == "lied":
+            t = k.hole(f"/v1/catalog/{k.land}/songs/{apple_id}")["data"][0]
+            info = t["attributes"].get("isrc") and self.heimat(t["attributes"]["isrc"])
+            if not info:
+                al = k.hole(f"/v1/catalog/{k.land}/albums/{t['relationships']['albums']['data'][0]['id']}")["data"][0]
+                info = self.lied_info(t, al)
+            infos = [info]
+        elif art == "album":
+            al = k.hole(f"/v1/catalog/{k.land}/albums/{apple_id}")["data"][0]
+            infos = [self.lied_info(t, al) for t in k.lieder(apple_id)]
+        elif art == "kuenstler":
+            _, _, lieder, _ = self.kuenstler_abgleich(apple_id)
+            infos = [self.lied_info(l.roh, l.heimat) for l in lieder if not l.dateien and not l.fassungen]
+        else:
+            raise ValueError("art muss lied, album oder kuenstler sein")
         with self.sperre:
-            k = self.katalog
-            if art == "lied":
-                t = k.hole(f"/v1/catalog/{k.land}/songs/{apple_id}")["data"][0]
-                info = t["attributes"].get("isrc") and self.heimat(t["attributes"]["isrc"])
-                if not info:
-                    al = k.hole(f"/v1/catalog/{k.land}/albums/{t['relationships']['albums']['data'][0]['id']}")["data"][0]
-                    info = self.lied_info(t, al)
-                infos = [info]
-            elif art == "album":
-                al = k.hole(f"/v1/catalog/{k.land}/albums/{apple_id}")["data"][0]
-                infos = [self.lied_info(t, al) for t in k.lieder(apple_id)]
-            elif art == "kuenstler":
-                _, _, lieder, _ = self.kuenstler_abgleich(apple_id)
-                infos = [self.lied_info(l.roh, l.heimat) for l in lieder if not l.dateien and not l.fassungen]
-            else:
-                raise ValueError("art muss lied, album oder kuenstler sein")
             offen = {w["isrc"] or w["apple_id"] for w in self.wuensche() if w["stand"] != "fehlgeschlagen"}
             neu, jetzt = [], int(time.time())
             for info in infos:
@@ -251,9 +254,9 @@ class Sammlung:
 
     def folgen(self, kid: str, automatisch: bool = False) -> dict:
         """Ab jetzt zählt nur, was neu erscheint; das Bisherige gilt als bekannt."""
+        name = self.katalog.kuenstler(kid)["attributes"]["name"]
+        bekannt = [a["id"] for _, a in self._veroeffentlichungen(kid)]
         with self.sperre:
-            name = self.katalog.kuenstler(kid)["attributes"]["name"]
-            bekannt = [a["id"] for _, a in self._veroeffentlichungen(kid)]
             alt = self.db.execute("SELECT bekannt FROM folge WHERE kid = ?", (kid,)).fetchone()
             self.db.execute("REPLACE INTO folge VALUES (?,?,?,?,?)", (kid, name, int(time.time()), int(automatisch),
                             alt[0] if alt else json.dumps(bekannt)))
@@ -286,12 +289,13 @@ class Sammlung:
 
     def pruefen(self) -> list[dict]:
         """Neuerscheinungen aller gefolgten Künstler suchen. Bei „automatisch“ gleich wünschen."""
-        neu = []
-        for f in self.gefolgt():
+        neu, beginn, gefolgt = [], time.time(), self.gefolgt()
+        print(f"Neuheiten: Start, {len(gefolgt)} Künstler", flush=True)
+        for f in gefolgt:
             try:
+                jetzt = self._veroeffentlichungen(f["apple_id"])
                 with self.sperre:
                     bekannt = set(json.loads(self.db.execute("SELECT bekannt FROM folge WHERE kid = ?", (f["apple_id"],)).fetchone()[0]))
-                    jetzt = self._veroeffentlichungen(f["apple_id"])
                     for v, a in jetzt:
                         if a["id"] in bekannt:
                             continue
@@ -304,6 +308,7 @@ class Sammlung:
                     self.db.commit()
             except Exception as fehler:
                 print(f"Neuerscheinungen {f['name']}: {fehler}", flush=True)
+        print(f"Neuheiten: Ende, {len(neu)} neu, {time.time() - beginn:.0f} s", flush=True)
         for n in neu:
             print(f"Neu: {n['kuenstler']} – {n['name']} ({n['art']})", flush=True)
             if n["automatisch"]:
@@ -317,16 +322,16 @@ class Sammlung:
 
     def einsortieren(self, pfad: str, wunsch_id: int | None = None) -> str | None:
         """Erkennen, taggen, ablegen. Gibt den neuen Pfad zurück, None wenn unklar oder doppelt."""
+        neben = os.path.join(self.eingang or os.path.dirname(pfad), "")
+        t = bestand.lies(pfad)
+        if not t.get("titel"):   # ohne Tags: …/Künstler/Album/01 - Titel.flac
+            teile = os.path.normpath(pfad).split(os.sep)
+            t["titel"] = re.sub(r"^\s*\d+\s*[-._ ]\s*", "", os.path.splitext(teile[-1])[0]).replace("_", " ").strip()
+            if not t.get("kuenstler") and len(teile) >= 3 and not os.path.normpath(teile[-3]) == os.path.normpath(self.eingang or ""):
+                t["kuenstler"] = teile[-3]
+        w = self.wunsch(wunsch_id) if wunsch_id else None
+        info = w or self.erkennen(t)
         with self.sperre:
-            neben = os.path.join(self.eingang or os.path.dirname(pfad), "")
-            t = bestand.lies(pfad)
-            if not t.get("titel"):   # ohne Tags: …/Künstler/Album/01 - Titel.flac
-                teile = os.path.normpath(pfad).split(os.sep)
-                t["titel"] = re.sub(r"^\s*\d+\s*[-._ ]\s*", "", os.path.splitext(teile[-1])[0]).replace("_", " ").strip()
-                if not t.get("kuenstler") and len(teile) >= 3 and not os.path.normpath(teile[-3]) == os.path.normpath(self.eingang or ""):
-                    t["kuenstler"] = teile[-3]
-            w = self.wunsch(wunsch_id) if wunsch_id else None
-            info = w or self.erkennen(t)
             if not w and info and info.get("isrc"):   # Ein Wunsch legt die Fassung fest (z. B. Original statt Jubiläumsausgabe).
                 z = self.db.execute("SELECT * FROM wunsch WHERE isrc = ? AND stand != 'erledigt' ORDER BY id LIMIT 1", (info["isrc"],)).fetchone()
                 info = self._wunsch(z) if z else info

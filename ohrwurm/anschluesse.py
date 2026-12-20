@@ -19,7 +19,8 @@ class Schnittstelle:
 
     def erinnern(self, schluessel: str, vorgabe=None):
         """Gespeicherten Wert des Anschlusses lesen (überlebt Neustarts)."""
-        z = self._s.db.execute("SELECT wert FROM anschluss_daten WHERE anschluss = ? AND schluessel = ?", (self.name, schluessel)).fetchone()
+        with self._s.sperre:
+            z = self._s.db.execute("SELECT wert FROM anschluss_daten WHERE anschluss = ? AND schluessel = ?", (self.name, schluessel)).fetchone()
         return json.loads(z[0]) if z else vorgabe
 
     def merken(self, schluessel: str, wert):

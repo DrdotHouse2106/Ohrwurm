@@ -1,5 +1,5 @@
 """Apple Music API (Katalog). Developer-Token per openssl, Antworten in SQLite zwischengespeichert."""
-import base64, json, os, sqlite3, subprocess, time, urllib.error, urllib.parse, urllib.request
+import base64, json, os, sqlite3, subprocess, threading, time, urllib.error, urllib.parse, urllib.request
 
 BASIS = "https://api.music.apple.com"
 ANSICHTEN = ["full-albums", "singles", "compilation-albums", "live-albums", "appears-on-albums"]
@@ -33,8 +33,9 @@ def token(team: str, schluessel_id: str, schluessel: str, tage: int = 30) -> str
 
 
 class Katalog:
-    def __init__(self, db: sqlite3.Connection, land: str = "de", gueltig_tage: int = 7):
+    def __init__(self, db: sqlite3.Connection, land: str = "de", gueltig_tage: int = 7, sperre=None):
         self.db, self.land, self.gueltig = db, land, gueltig_tage * 86400
+        self.sperre = sperre or threading.RLock()   # nur um die Datenbank, nie um die Netzanfrage
         self._token = None
         db.execute("CREATE TABLE IF NOT EXISTS zwischenspeicher (url TEXT PRIMARY KEY, zeit INTEGER, json TEXT)")
 
@@ -46,7 +47,8 @@ class Katalog:
         url = pfad if pfad.startswith("http") else BASIS + pfad
         if not url.startswith(BASIS + "/"):   # Token nie an fremde Hosts
             raise ValueError(f"Unerwartete Adresse: {url}")
-        z = self.db.execute("SELECT zeit, json FROM zwischenspeicher WHERE url=?", (url,)).fetchone()
+        with self.sperre:
+            z = self.db.execute("SELECT zeit, json FROM zwischenspeicher WHERE url=?", (url,)).fetchone()
         if z and time.time() - z[0] < (3600 if frisch else self.gueltig):
             return json.loads(z[1]) if z[1] else None
         for versuch in range(4):
@@ -65,8 +67,9 @@ class Katalog:
                     time.sleep(2 ** versuch)
                     continue
                 raise
-        self.db.execute("REPLACE INTO zwischenspeicher VALUES (?,?,?)", (url, int(time.time()), text))
-        self.db.commit()
+        with self.sperre:
+            self.db.execute("REPLACE INTO zwischenspeicher VALUES (?,?,?)", (url, int(time.time()), text))
+            self.db.commit()
         return json.loads(text) if text else None
 
     def alle(self, pfad: str, frisch: bool = False) -> list[dict]:
