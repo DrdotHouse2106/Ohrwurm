@@ -88,6 +88,8 @@ Alle Aufrufe mit `Authorization: Bearer <ZUGANG>`.
 | `GET /api/wuensche/{id}/treffer` | Von-Hand-Suche: Treffer aller Anschlüsse (`anschluss`, `kennung`, `titel`, `groesse`, `indexer`, `alter_tage`, `grabs`, `gesperrt`) |
 | `POST /api/wuensche/{id}/treffer` | `{"anschluss": "…", "kennung": "…"}` – diesen Treffer laden |
 | `POST /api/eingang` | `{"pfad": "…", "wunsch": id}` – Datei sofort einsortieren |
+| `POST /api/apple-mediathek` | `{"lieder": [{"titel", "kuenstler", "album", "dauer", "isrc", "listen": [Wiedergabelisten]}]}` – Lieder der Apple-Music-Mediathek (Stapel bis 1000); Abgleich läuft im Hintergrund |
+| `GET /api/apple-mediathek` | Stand des Abgleichs: `gesamt`, `offen`, `da`, `fehlt`, `gewuenscht`, `unklar`, `laeuft`, `fehlende_lieder`, `unklare_lieder`, `wiedergabelisten` |
 | `GET /api/folgen` | Gefolgte Künstler |
 | `POST /api/folgen` | `{"apple_id": "…", "automatisch": true}` |
 | `DELETE /api/folgen/{id}` | Nicht mehr folgen |

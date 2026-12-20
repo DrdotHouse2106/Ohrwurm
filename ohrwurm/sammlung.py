@@ -29,7 +29,11 @@ class Sammlung:
             automatisch INTEGER, bekannt TEXT)""")
         self.db.execute("""CREATE TABLE IF NOT EXISTS neuheit (album_id TEXT PRIMARY KEY, kid TEXT, kuenstler TEXT, name TEXT,
             art TEXT, datum TEXT, cover TEXT, gefunden INTEGER, gesehen INTEGER DEFAULT 0)""")
+        # Apple-Music-Mediathek (Schritt 5): Lieder aus der App, Stand nach dem Abgleich (offen, da, fehlt, gewuenscht, unklar)
+        self.db.execute("""CREATE TABLE IF NOT EXISTS apple_lied (schluessel TEXT PRIMARY KEY, daten TEXT, listen TEXT,
+            stand TEXT DEFAULT 'offen', info TEXT, pfad TEXT)""")
         self.db.commit()
+        self._apple_lauf = None
 
     # MARK: Katalog
 
@@ -108,6 +112,72 @@ class Sammlung:
         titel = abgleich.einfach(info["titel"])
         return [d for d in self._dateien("kuenstler LIKE ?", (f"%{info['kuenstler'].split(',')[0].split('&')[0].strip()}%",))
                 if abgleich.einfach(d["titel"]) == titel and (not d["dauer"] or abs(d["dauer"] - info["dauer"]) <= 3)]
+
+    # MARK: Apple-Music-Mediathek
+
+    def apple_lieder(self, lieder: list[dict]) -> dict:
+        """Lieder aus der Apple-Music-Mediathek übernehmen (Stapel bis 1000) und den Abgleich im Hintergrund starten.
+        Schlüssel ist Titel|Künstler|Album; ein zweiter Lauf ergänzt nur Neues und die Wiedergabelisten."""
+        with self.sperre:
+            for l in lieder[:1000]:
+                t = {"titel": str(l.get("titel") or "")[:300], "kuenstler": str(l.get("kuenstler") or "")[:300],
+                     "album": str(l.get("album") or "")[:300] or None, "isrc": (str(l.get("isrc") or "").upper() or None),
+                     "dauer": float(l["dauer"]) if isinstance(l.get("dauer"), (int, float)) else None}
+                if not t["titel"]:
+                    continue
+                key = "|".join(abgleich.einfach(t[k] or "") for k in ("titel", "kuenstler", "album"))
+                alt = self.db.execute("SELECT listen FROM apple_lied WHERE schluessel = ?", (key,)).fetchone()
+                listen = json.dumps(sorted(set(json.loads(alt[0]) if alt else []) | {str(x)[:200] for x in l.get("listen") or []}))
+                self.db.execute("INSERT INTO apple_lied (schluessel, daten, listen) VALUES (?,?,?) "
+                                "ON CONFLICT(schluessel) DO UPDATE SET listen = excluded.listen", (key, json.dumps(t), listen))
+            self.db.commit()
+        if not (self._apple_lauf and self._apple_lauf.is_alive()):
+            self._apple_lauf = threading.Thread(target=self.apple_pruefen, daemon=True)
+            self._apple_lauf.start()
+        return self.apple_stand(listen=False)
+
+    def apple_pruefen(self):
+        """Offene Lieder einzeln gegen Apple-Katalog und Bestand prüfen (langsam, wegen der Katalog-Abfragen)."""
+        while True:
+            with self.sperre:
+                z = self.db.execute("SELECT schluessel, daten FROM apple_lied WHERE stand = 'offen' LIMIT 1").fetchone()
+                if not z:
+                    return
+                try:
+                    info = self.erkennen(json.loads(z[1]))
+                except Exception as f:   # Katalog nicht erreichbar: später erneut
+                    print(f"Apple-Mediathek: {f}", flush=True)
+                    return
+                stand, pfad = "unklar", None
+                if info:
+                    da = self.vorhanden(info)
+                    gewuenscht = info.get("isrc") and self.db.execute(
+                        "SELECT 1 FROM wunsch WHERE isrc = ? AND stand != 'erledigt'", (info["isrc"],)).fetchone()
+                    stand, pfad = ("da", da[0]["pfad"]) if da else ("gewuenscht", None) if gewuenscht else ("fehlt", None)
+                self.db.execute("UPDATE apple_lied SET stand = ?, info = ?, pfad = ? WHERE schluessel = ?",
+                                (stand, json.dumps(info) if info else None, pfad, z[0]))
+                self.db.commit()
+
+    def apple_stand(self, listen: bool = True) -> dict:
+        """Zahlen je Stand; mit `listen` auch die fehlenden und unklaren Lieder und die Wiedergabelisten."""
+        with self.sperre:
+            zeilen = self.db.execute("SELECT daten, listen, stand, info FROM apple_lied").fetchall()
+        zahlen = {s: 0 for s in ("offen", "da", "fehlt", "gewuenscht", "unklar")}
+        for z in zeilen:
+            zahlen[z[2]] = zahlen.get(z[2], 0) + 1
+        d = {"gesamt": len(zeilen), **zahlen, "laeuft": bool(self._apple_lauf and self._apple_lauf.is_alive())}
+        if listen:
+            lied = lambda z: {k: v for k, v in json.loads(z[0]).items() if k in ("titel", "kuenstler", "album")}
+            d["fehlende_lieder"] = [lied(z) for z in zeilen if z[2] == "fehlt"]
+            d["unklare_lieder"] = [lied(z) for z in zeilen if z[2] == "unklar"]
+            pl = {}
+            for z in zeilen:
+                for n in json.loads(z[1]):
+                    p = pl.setdefault(n, {"name": n, "gesamt": 0, "da": 0})
+                    p["gesamt"] += 1
+                    p["da"] += z[2] == "da"
+            d["wiedergabelisten"] = sorted(pl.values(), key=lambda p: p["name"].lower())
+        return d
 
     # MARK: Wunschliste
 

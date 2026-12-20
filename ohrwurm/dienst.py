@@ -97,6 +97,12 @@ def starten(s, port: int, zugang: str, adresse: str = "127.0.0.1"):
                     s.loeschen(int(m[1])); return self.antwort(200, {"status": "ok"})
                 if methode == "POST" and (m := re.fullmatch(r"/api/wuensche/(\d+)/stand", pfad)):
                     s.stand(int(m[1]), koerper["stand"], koerper.get("text", ""), koerper.get("anschluss")); return self.antwort(200, {"status": "ok"})
+                if methode == "GET" and pfad == "/api/apple-mediathek":
+                    return self.antwort(200, s.apple_stand())
+                if methode == "POST" and pfad == "/api/apple-mediathek":
+                    if not isinstance(koerper.get("lieder"), list):
+                        raise ValueError("lieder fehlt")
+                    return self.antwort(200, s.apple_lieder(koerper["lieder"]))
                 if methode == "GET" and pfad == "/api/folgen":
                     return self.antwort(200, s.gefolgt())
                 if methode == "POST" and pfad == "/api/folgen":
