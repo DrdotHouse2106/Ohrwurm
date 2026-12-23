@@ -40,7 +40,10 @@ class Katalog:
         db.execute("CREATE TABLE IF NOT EXISTS zwischenspeicher (url TEXT PRIMARY KEY, zeit INTEGER, json TEXT)")
 
     def _neuer_token(self):
-        self._token = token(os.environ["APPLE_TEAM_ID"], os.environ["APPLE_KEY_ID"], os.environ["APPLE_SCHLUESSEL"])
+        try:
+            self._token = token(os.environ["APPLE_TEAM_ID"], os.environ["APPLE_KEY_ID"], os.environ["APPLE_SCHLUESSEL"])
+        except (KeyError, subprocess.CalledProcessError) as f:   # wie ein Netzfehler: liegt nicht am gesuchten Lied
+            raise OSError(f"Apple-Schlüssel nicht nutzbar ({type(f).__name__})") from f
 
     def hole(self, pfad: str, frisch: bool = False) -> dict | None:
         """GET mit Zwischenspeicher. 404 (leere Ansicht) → None. 401 bei neuem Schlüssel: neu versuchen."""

@@ -11,7 +11,7 @@ def vorbereiten(db: sqlite3.Connection):
 
 
 def lies(pfad: str) -> dict:
-    a = subprocess.run(["ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", pfad],
+    a = subprocess.run(["ffprobe", "-v", "quiet", "-protocol_whitelist", "file", "-print_format", "json", "-show_format", "-show_streams", pfad],
                        capture_output=True, text=True, timeout=60)
     j = json.loads(a.stdout or "{}")
     f = j.get("format", {})

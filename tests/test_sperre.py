@@ -49,6 +49,17 @@ class Test(unittest.TestCase):
         self.nebenher(self.s.pruefen)
         self.antwortet()
 
+    def test_einsortieren(self):
+        """Cover und Schreiben dürfen hängen, ohne den Dienst aufzuhalten."""
+        lied = {"titel": "Bad", "kuenstler": "X", "album": "Y", "isrc": "A", "dauer": 1}
+        self.s.erkennen = lambda t: lied
+        with mock.patch("ohrwurm.bestand.lies", lambda p: {"titel": "Bad"}), mock.patch("ohrwurm.eingang.schreiben", self.langsam()):
+            def lauf():
+                try: self.s.einsortieren(self.tmp.name + "/x.mp3")
+                except FileNotFoundError: pass   # die Datei gibt es nicht, hier zählt nur die Sperre
+            self.nebenher(lauf)
+            self.antwortet()
+
     def test_katalog(self):
         class Antwort(io.BytesIO):
             def __enter__(self): return self

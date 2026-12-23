@@ -38,14 +38,15 @@ def schreiben(quelle: str, ziel: str, info: dict):
         if info.get("cover") and endung in (".flac", ".mp3", ".m4a"):
             try:
                 bild = os.path.join(tmp, "cover.jpg")
-                urllib.request.urlretrieve(info["cover"], bild)
+                with urllib.request.urlopen(info["cover"], timeout=15) as a, open(bild, "wb") as b:
+                    shutil.copyfileobj(a, b)
             except Exception:
                 bild = None
         temp = os.path.join(tmp, "neu" + endung)
         for mit_bild in ([True, False] if bild else [False]):
-            cmd = ["ffmpeg", "-v", "error", "-y", "-i", quelle] + (["-i", bild, "-map", "0:a", "-map", "1:v", "-disposition:v", "attached_pic"] if mit_bild else ["-map", "0:a"])
+            cmd = ["ffmpeg", "-v", "error", "-y", "-protocol_whitelist", "file", "-i", quelle] + (["-i", bild, "-map", "0:a", "-map", "1:v", "-disposition:v", "attached_pic"] if mit_bild else ["-map", "0:a"])
             cmd += ["-c", "copy", "-map_metadata", "-1"] + meta + (["-id3v2_version", "3"] if endung == ".mp3" else []) + [temp]
-            if subprocess.run(cmd, capture_output=True).returncode == 0:
+            if subprocess.run(cmd, capture_output=True, timeout=600).returncode == 0:
                 break
         else:
             raise RuntimeError("ffmpeg konnte die Datei nicht schreiben")

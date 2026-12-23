@@ -1,9 +1,10 @@
 """Kern: Abgleich, Wunschliste und Einsortieren. Alle Zugriffe auf die Datenbank laufen unter einer Sperre.
 Anfragen an den Apple-Katalog (Netz, bis 30 s) laufen nie unter der Sperre, sonst ist der Dienst so lange taub."""
-import json, os, re, sqlite3, threading, time, urllib.parse
+import http.client, json, os, re, sqlite3, threading, time, urllib.error, urllib.parse
 from . import abgleich, apple, bestand, eingang
 
 STAENDE = ("offen", "in_arbeit", "fehlgeschlagen", "erledigt")
+APPLE_GRENZE = 20000   # Lieder je Konto
 
 
 FASSUNGEN = {"drumless", "instrumental", "remix", "remixes", "live", "karaoke", "acapella", "acoustic", "demo"}
@@ -19,6 +20,7 @@ class Sammlung:
         os.makedirs(daten, exist_ok=True)
         self.db = sqlite3.connect(os.path.join(daten, "ohrwurm.db"), check_same_thread=False)
         self.sperre = threading.RLock()
+        self.ablage_sperre = threading.Lock()   # eine Datei nach der anderen; immer vor `sperre` nehmen
         self.musik, self.ablage, self.eingang = musik, ablage or musik[0], eingang_ordner
         self.ersetzen = os.environ.get("ERSETZEN", "aus").lower() in ("an", "ja", "1", "true")
         self.katalog = apple.Katalog(self.db, land, sperre=self.sperre)
@@ -31,8 +33,15 @@ class Sammlung:
         self.db.execute("""CREATE TABLE IF NOT EXISTS neuheit (album_id TEXT PRIMARY KEY, kid TEXT, kuenstler TEXT, name TEXT,
             art TEXT, datum TEXT, cover TEXT, gefunden INTEGER, gesehen INTEGER DEFAULT 0)""")
         # Apple-Music-Mediathek (Schritt 5): Lieder aus der App, Stand nach dem Abgleich (offen, da, fehlt, gewuenscht, unklar)
-        self.db.execute("""CREATE TABLE IF NOT EXISTS apple_lied (schluessel TEXT PRIMARY KEY, daten TEXT, listen TEXT,
-            stand TEXT DEFAULT 'offen', info TEXT, pfad TEXT)""")
+        # Je Konto getrennt. Zeilen aus der Zeit davor gehören zum leeren Konto, das über den Wunsch-Dienst niemand sieht.
+        spalten = [z[1] for z in self.db.execute("PRAGMA table_info(apple_lied)")]
+        if spalten and "konto" not in spalten:
+            self.db.execute("ALTER TABLE apple_lied RENAME TO apple_lied_alt")
+        self.db.execute("""CREATE TABLE IF NOT EXISTS apple_lied (konto TEXT, schluessel TEXT, daten TEXT, listen TEXT,
+            stand TEXT DEFAULT 'offen', info TEXT, pfad TEXT, PRIMARY KEY (konto, schluessel))""")
+        if spalten and "konto" not in spalten:
+            self.db.execute("INSERT INTO apple_lied SELECT '', schluessel, daten, listen, stand, info, pfad FROM apple_lied_alt")
+            self.db.execute("DROP TABLE apple_lied_alt")
         self.db.commit()
         self._apple_lauf = None
 
@@ -65,7 +74,7 @@ class Sammlung:
 
     def erkennen(self, t: dict) -> dict | None:
         """Datei-Tags → Katalog-Lied (ISRC, sonst Suche nach Künstler + Titel mit passender Dauer)."""
-        if t.get("isrc") and (h := self.heimat(t["isrc"], t.get("album"))):
+        if re.fullmatch(r"[A-Z0-9]{12}", t.get("isrc") or "") and (h := self.heimat(t["isrc"], t.get("album"))):
             return h
         if not t.get("titel"):
             return None
@@ -117,10 +126,12 @@ class Sammlung:
 
     # MARK: Apple-Music-Mediathek
 
-    def apple_lieder(self, lieder: list[dict]) -> dict:
+    def apple_lieder(self, lieder: list[dict], konto: str = "") -> dict:
         """Lieder aus der Apple-Music-Mediathek übernehmen (Stapel bis 1000) und den Abgleich im Hintergrund starten.
         Schlüssel ist Titel|Künstler|Album; ein zweiter Lauf ergänzt nur Neues und die Wiedergabelisten."""
         with self.sperre:
+            if self.db.execute("SELECT COUNT(*) FROM apple_lied WHERE konto = ?", (konto,)).fetchone()[0] + len(lieder) > APPLE_GRENZE:
+                raise ValueError(f"mehr als {APPLE_GRENZE} Lieder")
             for l in lieder[:1000]:
                 t = {"titel": str(l.get("titel") or "")[:300], "kuenstler": str(l.get("kuenstler") or "")[:300],
                      "album": str(l.get("album") or "")[:300] or None, "isrc": (str(l.get("isrc") or "").upper() or None),
@@ -128,28 +139,40 @@ class Sammlung:
                 if not t["titel"]:
                     continue
                 key = "|".join(abgleich.einfach(t[k] or "") for k in ("titel", "kuenstler", "album"))
-                alt = self.db.execute("SELECT listen FROM apple_lied WHERE schluessel = ?", (key,)).fetchone()
+                alt = self.db.execute("SELECT listen FROM apple_lied WHERE konto = ? AND schluessel = ?", (konto, key)).fetchone()
                 listen = json.dumps(sorted(set(json.loads(alt[0]) if alt else []) | {str(x)[:200] for x in l.get("listen") or []}))
-                self.db.execute("INSERT INTO apple_lied (schluessel, daten, listen) VALUES (?,?,?) "
-                                "ON CONFLICT(schluessel) DO UPDATE SET listen = excluded.listen", (key, json.dumps(t), listen))
+                self.db.execute("INSERT INTO apple_lied (konto, schluessel, daten, listen) VALUES (?,?,?,?) "
+                                "ON CONFLICT(konto, schluessel) DO UPDATE SET listen = excluded.listen", (konto, key, json.dumps(t), listen))
             self.db.commit()
-            if not (self._apple_lauf and self._apple_lauf.is_alive()):
+        self.apple_starten()
+        return self.apple_stand(listen=False, konto=konto)
+
+    def apple_starten(self):
+        """Abgleich im Hintergrund starten, falls Lieder offen sind und er nicht schon läuft."""
+        with self.sperre:
+            if not (self._apple_lauf and self._apple_lauf.is_alive()) and self.db.execute("SELECT 1 FROM apple_lied WHERE stand = 'offen'").fetchone():
                 self._apple_lauf = threading.Thread(target=self.apple_pruefen, daemon=True)
                 self._apple_lauf.start()
-        return self.apple_stand(listen=False)
+
+    def apple_loeschen(self, konto: str = ""):
+        with self.sperre:
+            self.db.execute("DELETE FROM apple_lied WHERE konto = ?", (konto,))
+            self.db.commit()
 
     def apple_pruefen(self):
         """Offene Lieder einzeln gegen Apple-Katalog und Bestand prüfen (langsam, wegen der Katalog-Abfragen)."""
         while True:
             with self.sperre:
-                z = self.db.execute("SELECT schluessel, daten FROM apple_lied WHERE stand = 'offen' LIMIT 1").fetchone()
+                z = self.db.execute("SELECT konto, schluessel, daten FROM apple_lied WHERE stand = 'offen' LIMIT 1").fetchone()
             if not z:
                 return
             try:
-                info = self.erkennen(json.loads(z[1]))
-            except Exception as f:   # Katalog nicht erreichbar: später erneut
-                print(f"Apple-Mediathek: {f}", flush=True)
-                return
+                info = self.erkennen(json.loads(z[2]))
+            except Exception as f:
+                print(f"Apple-Mediathek: {type(f).__name__}: {f}", flush=True)
+                if isinstance(f, (OSError, http.client.IncompleteRead, sqlite3.Error)) and getattr(f, "code", 0) not in (400, 404):
+                    return   # Katalog nicht erreichbar: apple_starten versucht es später erneut
+                info = None   # liegt an diesem Lied: unklar, weiter mit dem nächsten
             with self.sperre:
                 stand, pfad = "unklar", None
                 if info:
@@ -157,18 +180,18 @@ class Sammlung:
                     gewuenscht = info.get("isrc") and self.db.execute(
                         "SELECT 1 FROM wunsch WHERE isrc = ? AND stand != 'erledigt'", (info["isrc"],)).fetchone()
                     stand, pfad = ("da", da[0]["pfad"]) if da else ("gewuenscht", None) if gewuenscht else ("fehlt", None)
-                self.db.execute("UPDATE apple_lied SET stand = ?, info = ?, pfad = ? WHERE schluessel = ?",
-                                (stand, json.dumps(info) if info else None, pfad, z[0]))
+                self.db.execute("UPDATE apple_lied SET stand = ?, info = ?, pfad = ? WHERE konto = ? AND schluessel = ?",
+                                (stand, json.dumps(info) if info else None, pfad, z[0], z[1]))
                 self.db.commit()
 
-    def apple_stand(self, listen: bool = True) -> dict:
+    def apple_stand(self, listen: bool = True, konto: str = "") -> dict:
         """Zahlen je Stand; mit `listen` auch die fehlenden und unklaren Lieder und die Wiedergabelisten."""
         with self.sperre:
-            zeilen = self.db.execute("SELECT daten, listen, stand, info FROM apple_lied").fetchall()
+            zeilen = self.db.execute("SELECT daten, listen, stand, info FROM apple_lied WHERE konto = ?", (konto,)).fetchall()
         zahlen = {s: 0 for s in ("offen", "da", "fehlt", "gewuenscht", "unklar")}
         for z in zeilen:
             zahlen[z[2]] = zahlen.get(z[2], 0) + 1
-        d = {"gesamt": len(zeilen), **zahlen, "laeuft": bool(self._apple_lauf and self._apple_lauf.is_alive())}
+        d = {"gesamt": len(zeilen), **zahlen, "laeuft": bool(zahlen["offen"] and self._apple_lauf and self._apple_lauf.is_alive())}
         if listen:
             lied = lambda z: {k: v for k, v in json.loads(z[0]).items() if k in ("titel", "kuenstler", "album")}
             d["fehlende_lieder"] = [lied(z) for z in zeilen if z[2] == "fehlt"]
@@ -331,9 +354,10 @@ class Sammlung:
                 t["kuenstler"] = teile[-3]
         w = self.wunsch(wunsch_id) if wunsch_id else None
         info = w or self.erkennen(t)
-        with self.sperre:
+        with self.ablage_sperre:   # Dateien und Cover können dauern: die Datenbank bleibt dabei frei
             if not w and info and info.get("isrc"):   # Ein Wunsch legt die Fassung fest (z. B. Original statt Jubiläumsausgabe).
-                z = self.db.execute("SELECT * FROM wunsch WHERE isrc = ? AND stand != 'erledigt' ORDER BY id LIMIT 1", (info["isrc"],)).fetchone()
+                with self.sperre:
+                    z = self.db.execute("SELECT * FROM wunsch WHERE isrc = ? AND stand != 'erledigt' ORDER BY id LIMIT 1", (info["isrc"],)).fetchone()
                 info = self._wunsch(z) if z else info
             if not info:
                 eingang.beiseite(pfad, neben + "_unklar")
@@ -346,7 +370,8 @@ class Sammlung:
                 self._erledigt(info, w, alt[0]["pfad"])
                 return None
             # Dateien, die Ohrwurm selbst für einen Wunsch abgelegt hat (z. B. von YouTube), dürfen immer verbessert werden.
-            eigene = all(self.db.execute("SELECT 1 FROM wunsch WHERE pfad = ?", (d["pfad"],)).fetchone() for d in alt)
+            with self.sperre:
+                eigene = all(self.db.execute("SELECT 1 FROM wunsch WHERE pfad = ?", (d["pfad"],)).fetchone() for d in alt)
             if alt and not self.ersetzen and not eigene:   # Aus der Sammlung wird nichts entfernt: bessere Fassung nur melden.
                 eingang.beiseite(pfad, neben + "_besser")
                 print(f"Bessere Fassung von {alt[0]['pfad']}: {pfad} → _besser (ERSETZEN ist aus)", flush=True)
@@ -358,20 +383,23 @@ class Sammlung:
             for d in alt:   # schlechtere Fassung aus der Sammlung nehmen, nicht löschen
                 if os.path.exists(d["pfad"]):
                     eingang.beiseite(d["pfad"], neben + "_doppelt")
-                self.db.execute("DELETE FROM bestand WHERE pfad = ?", (d["pfad"],))
-                self.db.execute("UPDATE wunsch SET pfad = ? WHERE pfad = ?", (ziel, d["pfad"]))
             st = os.stat(ziel)
             n = bestand.lies(ziel)
-            self.db.execute(f"REPLACE INTO bestand ({bestand.SPALTEN}) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                            (ziel, st.st_size, int(st.st_mtime), info.get("isrc") or n["isrc"], n["kuenstler"], n["albumkuenstler"],
-                             n["titel"], n["album"], n["dauer"], n["format"], n["bitrate"]))
-            self._erledigt(info, w, ziel)
+            with self.sperre:
+                for d in alt:
+                    self.db.execute("DELETE FROM bestand WHERE pfad = ?", (d["pfad"],))
+                    self.db.execute("UPDATE wunsch SET pfad = ? WHERE pfad = ?", (ziel, d["pfad"]))
+                self.db.execute(f"REPLACE INTO bestand ({bestand.SPALTEN}) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                                (ziel, st.st_size, int(st.st_mtime), info.get("isrc") or n["isrc"], n["kuenstler"], n["albumkuenstler"],
+                                 n["titel"], n["album"], n["dauer"], n["format"], n["bitrate"]))
+                self._erledigt(info, w, ziel)
             return ziel
 
     def _erledigt(self, info: dict, w: dict | None, pfad: str):
         ids = {w["id"]} if w else set()
-        if info.get("isrc"):
-            ids |= {z[0] for z in self.db.execute("SELECT id FROM wunsch WHERE isrc = ? AND stand != 'erledigt'", (info["isrc"],))}
-        for i in ids:
-            self.stand(i, "erledigt", pfad=pfad)
-        self.db.commit()
+        with self.sperre:
+            if info.get("isrc"):
+                ids |= {z[0] for z in self.db.execute("SELECT id FROM wunsch WHERE isrc = ? AND stand != 'erledigt'", (info["isrc"],))}
+            for i in ids:
+                self.stand(i, "erledigt", pfad=pfad)
+            self.db.commit()

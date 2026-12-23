@@ -67,6 +67,7 @@ def main():
         a_ = anschluesse.Anschluesse(s, os.environ.get("ANSCHLUESSE"))
         threading.Thread(target=a_.regelmaessig, daemon=True).start()
         threading.Thread(target=dienst.neuheiten_pruefen, args=(s,), daemon=True).start()
+        threading.Thread(target=dienst.apple_fortsetzen, args=(s,), daemon=True).start()
         if s.eingang:
             os.makedirs(s.eingang, exist_ok=True)
             threading.Thread(target=dienst.eingang_ueberwachen, args=(s,), daemon=True).start()

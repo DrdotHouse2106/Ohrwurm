@@ -1,6 +1,7 @@
 """HTTP-Schnittstelle (für Ohrregal und eigene Anschlüsse) und Eingangsordner."""
 import hmac, json, os, re, threading, time, traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import unquote
 from . import abgleich, bestand
 
 
@@ -33,6 +34,13 @@ def neuheiten_pruefen(s, stunden: int = 24):
         except Exception:
             traceback.print_exc()
         time.sleep(stunden * 3600)
+
+
+def apple_fortsetzen(s, alle: int = 600):
+    """Unterbrochenen Mediathek-Abgleich (Neustart, Netzfehler) wieder aufnehmen."""
+    while True:
+        s.apple_starten()
+        time.sleep(alle)
 
 
 def kuenstler_json(s, kid: str) -> dict:
@@ -71,7 +79,10 @@ def starten(s, port: int, zugang: str, adresse: str = "127.0.0.1"):
             pfad, _, abfrage = self.path.partition("?")
             werte = dict(p.split("=", 1) for p in abfrage.split("&") if "=" in p)
             laenge = int(self.headers.get("Content-Length") or 0)
+            if not 0 <= laenge <= 1_000_000:
+                return self.antwort(413, {"text": "Anfrage zu groß"})
             koerper = json.loads(self.rfile.read(laenge) or b"{}") if laenge else {}
+            konto = unquote(self.headers.get("X-Ohrwurm-Konto", ""))   # setzt der Wunsch-Dienst nach der Anmeldung
             try:
                 if methode == "GET" and pfad == "/api/status":
                     return self.antwort(200, {"wuensche": {st: len(s.wuensche(st)) for st in ("offen", "in_arbeit", "fehlgeschlagen", "erledigt")}})
@@ -96,11 +107,13 @@ def starten(s, port: int, zugang: str, adresse: str = "127.0.0.1"):
                 if methode == "POST" and (m := re.fullmatch(r"/api/wuensche/(\d+)/stand", pfad)):
                     s.stand(int(m[1]), koerper["stand"], koerper.get("text", ""), koerper.get("anschluss")); return self.antwort(200, {"status": "ok"})
                 if methode == "GET" and pfad == "/api/apple-mediathek":
-                    return self.antwort(200, s.apple_stand())
+                    return self.antwort(200, s.apple_stand(werte.get("kurz") != "1", konto))
                 if methode == "POST" and pfad == "/api/apple-mediathek":
                     if not isinstance(koerper.get("lieder"), list):
                         raise ValueError("lieder fehlt")
-                    return self.antwort(200, s.apple_lieder(koerper["lieder"]))
+                    return self.antwort(200, s.apple_lieder(koerper["lieder"], konto))
+                if methode == "DELETE" and pfad == "/api/apple-mediathek":
+                    s.apple_loeschen(konto); return self.antwort(200, {"status": "ok"})
                 if methode == "GET" and pfad == "/api/folgen":
                     return self.antwort(200, s.gefolgt())
                 if methode == "POST" and pfad == "/api/folgen":
@@ -112,7 +125,10 @@ def starten(s, port: int, zugang: str, adresse: str = "127.0.0.1"):
                 if methode == "POST" and pfad == "/api/neuheiten/gesehen":
                     s.gesehen(koerper.get("album_ids")); return self.antwort(200, {"status": "ok"})
                 if methode == "POST" and pfad == "/api/eingang":
-                    return self.antwort(200, {"pfad": s.einsortieren(koerper["pfad"], koerper.get("wunsch"))})
+                    p = os.path.realpath(koerper["pfad"])
+                    if not s.eingang or not p.startswith(os.path.realpath(s.eingang) + os.sep):
+                        raise ValueError("pfad liegt nicht im Eingangsordner")
+                    return self.antwort(200, {"pfad": s.einsortieren(p, koerper.get("wunsch"))})
                 return self.antwort(404, {"text": "Unbekannt"})
             except (KeyError, ValueError, StopIteration) as f:
                 return self.antwort(400, {"text": f"Ungültige Anfrage: {f}"})

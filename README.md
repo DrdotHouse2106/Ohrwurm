@@ -87,9 +87,10 @@ Alle Aufrufe mit `Authorization: Bearer <ZUGANG>`.
 | `POST /api/wuensche/{id}/stand` | `{"stand": "…", "text": "…"}` |
 | `GET /api/wuensche/{id}/treffer` | Von-Hand-Suche: Treffer aller Anschlüsse (`anschluss`, `kennung`, `titel`, `groesse`, `indexer`, `alter_tage`, `grabs`, `gesperrt`) |
 | `POST /api/wuensche/{id}/treffer` | `{"anschluss": "…", "kennung": "…"}` – diesen Treffer laden |
-| `POST /api/eingang` | `{"pfad": "…", "wunsch": id}` – Datei sofort einsortieren |
-| `POST /api/apple-mediathek` | `{"lieder": [{"titel", "kuenstler", "album", "dauer", "isrc", "listen": [Wiedergabelisten]}]}` – Lieder der Apple-Music-Mediathek (Stapel bis 1000); Abgleich läuft im Hintergrund |
-| `GET /api/apple-mediathek` | Stand des Abgleichs: `gesamt`, `offen`, `da`, `fehlt`, `gewuenscht`, `unklar`, `laeuft`, `fehlende_lieder`, `unklare_lieder`, `wiedergabelisten` |
+| `POST /api/eingang` | `{"pfad": "…", "wunsch": id}` – Datei sofort einsortieren (nur aus dem Ordner `EINGANG`) |
+| `POST /api/apple-mediathek` | `{"lieder": [{"titel", "kuenstler", "album", "dauer", "isrc", "listen": [Wiedergabelisten]}]}` – Lieder der Apple-Music-Mediathek (Stapel bis 1000, höchstens 20.000 je Konto); Abgleich läuft im Hintergrund. Der Kopf `X-Ohrwurm-Konto` trennt die Mediatheken mehrerer Personen; setzen muss ihn der vorgeschaltete Dienst nach der Anmeldung |
+| `GET /api/apple-mediathek` | Stand des Abgleichs: `gesamt`, `offen`, `da`, `fehlt`, `gewuenscht`, `unklar`, `laeuft`, `fehlende_lieder`, `unklare_lieder`, `wiedergabelisten`; mit `?kurz=1` nur die Zahlen |
+| `DELETE /api/apple-mediathek` | Übertragene Mediathek des Kontos löschen (keine Musikdateien) |
 | `GET /api/folgen` | Gefolgte Künstler |
 | `POST /api/folgen` | `{"apple_id": "…", "automatisch": true}` |
 | `DELETE /api/folgen/{id}` | Nicht mehr folgen |

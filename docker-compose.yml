@@ -1,7 +1,10 @@
 # Vorlage. Pfade und Werte in einer .env-Datei neben dieser Datei setzen (nie ins Repo).
 services:
   ohrwurm:
-    image: ghcr.io/drdothouse2106/ohrwurm:latest
+    image: ghcr.io/drdothouse2106/ohrwurm:${OHRWURM_VERSION:-latest}   # feste Fassung: Commit-Kennung, siehe Packages
+    user: "${BENUTZER:-1000:1000}"      # Besitzer von Musik-, Eingangs- und Datenordner
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     command: dienst
     restart: unless-stopped
     ports: ["${LAN_ADRESSE:-127.0.0.1}:8095:8095"]   # nur lokal bzw. im LAN
