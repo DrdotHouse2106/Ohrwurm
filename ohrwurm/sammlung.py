@@ -1,10 +1,13 @@
 """Kern: Abgleich, Wunschliste und Einsortieren. Alle Zugriffe auf die Datenbank laufen unter einer Sperre.
 Anfragen an den Apple-Katalog (Netz, bis 30 s) laufen nie unter der Sperre, sonst ist der Dienst so lange taub."""
-import http.client, json, os, re, sqlite3, threading, time, urllib.error, urllib.parse
+import http.client, json, os, re, shutil, sqlite3, threading, time, urllib.error, urllib.parse
 from . import abgleich, apple, bestand, eingang
 
 STAENDE = ("offen", "in_arbeit", "fehlgeschlagen", "erledigt")
 APPLE_GRENZE = 20000   # Lieder je Konto
+APPLE_JE_NACHT = int(os.environ.get("APPLE_JE_NACHT", "20"))         # so viele fehlende Lieder werden je Nacht und Konto gewünscht
+APPLE_STUNDE = int(os.environ.get("APPLE_STUNDE", "2"))              # in dieser Stunde (Serverzeit)
+APPLE_MIN_FREI_GB = int(os.environ.get("APPLE_MIN_FREI_GB", "200"))  # darunter wird nichts gewünscht (es kommen oft ganze Alben)
 
 
 FASSUNGEN = {"drumless", "instrumental", "remix", "remixes", "live", "karaoke", "acapella", "acoustic", "demo"}
@@ -42,6 +45,8 @@ class Sammlung:
         if spalten and "konto" not in spalten:
             self.db.execute("INSERT INTO apple_lied SELECT '', schluessel, daten, listen, stand, info, pfad FROM apple_lied_alt")
             self.db.execute("DROP TABLE apple_lied_alt")
+        # Wer Fehlendes nach und nach laden lässt, und wann zuletzt gewünscht wurde
+        self.db.execute("CREATE TABLE IF NOT EXISTS apple_konto (konto TEXT PRIMARY KEY, laden INTEGER, zuletzt TEXT)")
         self.db.commit()
         self._apple_lauf = None
 
@@ -157,6 +162,62 @@ class Sammlung:
     def apple_loeschen(self, konto: str = ""):
         with self.sperre:
             self.db.execute("DELETE FROM apple_lied WHERE konto = ?", (konto,))
+            self.db.execute("DELETE FROM apple_konto WHERE konto = ?", (konto,))
+            self.db.commit()
+
+    def apple_laden(self, an: bool, konto: str = "") -> dict:
+        """Fehlende Lieder dieses Kontos jede Nacht in kleinen Mengen wünschen (oder nicht mehr)."""
+        with self.sperre:
+            self.db.execute("INSERT INTO apple_konto (konto, laden) VALUES (?,?) ON CONFLICT(konto) DO UPDATE SET laden = excluded.laden", (konto, int(an)))
+            self.db.commit()
+        return self.apple_stand(listen=False, konto=konto)
+
+    def apple_nacht(self, jetzt: time.struct_time | None = None):
+        """Einmal je Nacht für jedes Konto, das es eingeschaltet hat, die nächsten fehlenden Lieder wünschen."""
+        jetzt = jetzt or time.localtime()
+        heute = time.strftime("%Y-%m-%d", jetzt)
+        if jetzt.tm_hour != APPLE_STUNDE:
+            return
+        with self.sperre:
+            konten = [z[0] for z in self.db.execute("SELECT konto FROM apple_konto WHERE laden = 1 AND COALESCE(zuletzt, '') != ?", (heute,))]
+        for konto in konten:
+            frei = shutil.disk_usage(self.ablage).free / 1e9
+            if frei < APPLE_MIN_FREI_GB:
+                print(f"Apple-Mediathek: nur {frei:.0f} GB frei, heute wird nichts gewünscht", flush=True)
+            else:
+                print(f"Apple-Mediathek: {len(self.apple_wuenschen(konto))} fehlende Lieder gewünscht", flush=True)
+            with self.sperre:
+                self.db.execute("UPDATE apple_konto SET zuletzt = ? WHERE konto = ?", (heute, konto))
+                self.db.commit()
+
+    def apple_wuenschen(self, konto: str, anzahl: int | None = None) -> list[dict]:
+        """Die nächsten fehlenden Lieder wünschen, zuerst die aus Wiedergabelisten."""
+        anzahl = APPLE_JE_NACHT if anzahl is None else anzahl
+        with self.sperre:
+            zeilen = self.db.execute("SELECT info FROM apple_lied WHERE konto = ? AND stand = 'fehlt' ORDER BY listen = '[]', rowid", (konto,)).fetchall()
+        infos = []
+        for (i,) in zeilen:
+            if len(infos) >= anzahl:
+                break
+            info = json.loads(i)
+            if da := self.vorhanden(info):   # inzwischen auf anderem Weg gekommen
+                self._apple_melden(info, "da", da[0]["pfad"])
+                continue
+            with self.sperre:
+                schon = self.db.execute("SELECT 1 FROM wunsch WHERE isrc = ?", (info["isrc"],)).fetchone()
+            if schon:
+                self._apple_melden(info, "gewuenscht")
+                continue
+            infos.append(info)
+        return self._anlegen(infos)
+
+    def _apple_melden(self, info: dict, stand: str, pfad: str | None = None):
+        """Stand eines Liedes in den übertragenen Mediatheken nachführen."""
+        if not info.get("isrc"):
+            return
+        with self.sperre:
+            self.db.execute("UPDATE apple_lied SET stand = ?, pfad = ? WHERE stand IN ('fehlt', 'gewuenscht') AND json_extract(info, '$.isrc') = ?",
+                            (stand, pfad, info["isrc"]))
             self.db.commit()
 
     def apple_pruefen(self):
@@ -188,10 +249,12 @@ class Sammlung:
         """Zahlen je Stand; mit `listen` auch die fehlenden und unklaren Lieder und die Wiedergabelisten."""
         with self.sperre:
             zeilen = self.db.execute("SELECT daten, listen, stand, info FROM apple_lied WHERE konto = ?", (konto,)).fetchall()
+            laden = self.db.execute("SELECT 1 FROM apple_konto WHERE konto = ? AND laden = 1", (konto,)).fetchone()
         zahlen = {s: 0 for s in ("offen", "da", "fehlt", "gewuenscht", "unklar")}
         for z in zeilen:
             zahlen[z[2]] = zahlen.get(z[2], 0) + 1
-        d = {"gesamt": len(zeilen), **zahlen, "laeuft": bool(zahlen["offen"] and self._apple_lauf and self._apple_lauf.is_alive())}
+        d = {"gesamt": len(zeilen), **zahlen, "laeuft": bool(zahlen["offen"] and self._apple_lauf and self._apple_lauf.is_alive()),
+             "laden": bool(laden), "je_nacht": APPLE_JE_NACHT}
         if listen:
             lied = lambda z: {k: v for k, v in json.loads(z[0]).items() if k in ("titel", "kuenstler", "album")}
             d["fehlende_lieder"] = [lied(z) for z in zeilen if z[2] == "fehlt"]
@@ -238,6 +301,10 @@ class Sammlung:
             infos = [self.lied_info(l.roh, l.heimat) for l in lieder if not l.dateien and not l.fassungen]
         else:
             raise ValueError("art muss lied, album oder kuenstler sein")
+        return self._anlegen(infos)
+
+    def _anlegen(self, infos: list[dict]) -> list[dict]:
+        """Wünsche speichern (ohne Vorhandenes und Doppelte) und an die Anschlüsse geben."""
         with self.sperre:
             offen = {w["isrc"] or w["apple_id"] for w in self.wuensche() if w["stand"] != "fehlgeschlagen"}
             neu, jetzt = [], int(time.time())
@@ -248,6 +315,7 @@ class Sammlung:
                 c = self.db.execute("INSERT INTO wunsch (isrc, stand, erstellt, geaendert, daten) VALUES (?,?,?,?,?)",
                                     (info["isrc"], "offen", jetzt, jetzt, json.dumps(info)))
                 neu.append(c.lastrowid)
+                self._apple_melden(info, "gewuenscht")
             self.db.commit()
             neu = [self.wunsch(i) for i in neu]
         for r in self.bei_neuem_wunsch:
@@ -402,4 +470,5 @@ class Sammlung:
                 ids |= {z[0] for z in self.db.execute("SELECT id FROM wunsch WHERE isrc = ? AND stand != 'erledigt'", (info["isrc"],))}
             for i in ids:
                 self.stand(i, "erledigt", pfad=pfad)
+            self._apple_melden(info, "da", pfad)
             self.db.commit()

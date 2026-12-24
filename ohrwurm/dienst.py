@@ -37,9 +37,13 @@ def neuheiten_pruefen(s, stunden: int = 24):
 
 
 def apple_fortsetzen(s, alle: int = 600):
-    """Unterbrochenen Mediathek-Abgleich (Neustart, Netzfehler) wieder aufnehmen."""
+    """Unterbrochenen Mediathek-Abgleich (Neustart, Netzfehler) wieder aufnehmen, nachts Fehlendes wünschen."""
     while True:
-        s.apple_starten()
+        try:
+            s.apple_starten()
+            s.apple_nacht()
+        except Exception:
+            traceback.print_exc()
         time.sleep(alle)
 
 
@@ -109,6 +113,8 @@ def starten(s, port: int, zugang: str, adresse: str = "127.0.0.1"):
                 if methode == "GET" and pfad == "/api/apple-mediathek":
                     return self.antwort(200, s.apple_stand(werte.get("kurz") != "1", konto))
                 if methode == "POST" and pfad == "/api/apple-mediathek":
+                    if isinstance(koerper.get("laden"), bool):
+                        return self.antwort(200, s.apple_laden(koerper["laden"], konto))
                     if not isinstance(koerper.get("lieder"), list):
                         raise ValueError("lieder fehlt")
                     return self.antwort(200, s.apple_lieder(koerper["lieder"], konto))

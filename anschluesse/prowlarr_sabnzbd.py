@@ -6,7 +6,7 @@ SABnzbd legt fertige Downloads der Kategorie „ohrwurm“ in den Eingangsordner
 - Usenet-Veröffentlichungen sind meist ganze Alben: Gesucht wird zuerst nach dem Album, dann nach dem Lied.
   Alle Lieder eines geladenen Albums kommen in die Sammlung; weitere Wünsche aus demselben Album warten darauf.
 - Scheitert ein Download in SABnzbd, kommt er auf die Sperrliste und der nächstbeste Treffer wird geladen.
-- Offene Wünsche ohne Treffer werden alle 6 h neu gesucht.
+- Offene Wünsche ohne Treffer werden alle 6 h neu gesucht, nach drei Tagen nur noch einmal pro Woche (schont die Indexer).
 - Erledigte Wünsche ohne FLAC (z. B. von YouTube) werden einmal pro Woche nach FLAC durchsucht (höchstens 5 je Runde).
 - Von-Hand-Suche: „treffer“ und „nehmen“ (Schnittstelle GET/POST /api/wuensche/<id>/treffer).
 """
@@ -24,6 +24,8 @@ NAME = "Prowlarr (SABnzbd)"
 KATEGORIEN = [3000, 3010, 3040]   # Audio, MP3, Lossless: manche Indexer liefern nur mit Unterkategorie
 UNERWUENSCHT = {"remix", "remixes", "drumless", "instrumental", "instrumentals", "karaoke", "acapella", "tribute", "lullaby", "live", "cover", "covers"}
 NEU_SUCHEN = 6 * 3600          # offene Wünsche ohne Treffer
+ALT_NACH = 3 * 24 * 3600       # so alte Wünsche nur noch wöchentlich
+ALT_SUCHEN = 7 * 24 * 3600
 BESSER_SUCHEN = 7 * 24 * 3600  # erledigte Wünsche ohne FLAC
 BESSER_JE_RUNDE = 5
 NACH_FERTIG = 3600             # so lange nach „Completed“ hat Ohrwurm Zeit zum Einsortieren, dann wird geprüft
@@ -247,7 +249,8 @@ def regelmaessig(offene_wuensche, ohrwurm):
             ohrwurm.protokoll(f"{name}: {type(f).__name__}: {f}")
     zuletzt = ohrwurm.erinnern("zuletzt", {})
     for wunsch in offene_wuensche:
-        if time.time() - zuletzt.get(str(wunsch["id"]), 0) < NEU_SUCHEN:
+        alt = time.time() - (wunsch.get("erstellt") or time.time()) > ALT_NACH
+        if time.time() - zuletzt.get(str(wunsch["id"]), 0) < (ALT_SUCHEN if alt else NEU_SUCHEN):
             continue
         try:
             _verarbeite_wunsch(wunsch, ohrwurm, e)
