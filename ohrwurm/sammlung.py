@@ -245,6 +245,32 @@ class Sammlung:
                                 (stand, json.dumps(info) if info else None, pfad, z[0], z[1]))
                 self.db.commit()
 
+    def radios_schreiben(self):
+        """Konten „radio:<Name>“ sind Radiolisten: Was davon da ist, steht als Wiedergabeliste in <Ablage>/_radio (liest Navidrome ein)."""
+        with self.sperre:
+            zeilen = self.db.execute("SELECT konto, schluessel, info, pfad FROM apple_lied WHERE konto LIKE 'radio:%' AND stand = 'da' ORDER BY rowid").fetchall()
+        listen = {}
+        for konto, schluessel, info, pfad in zeilen:
+            if not os.path.exists(pfad):   # ersetzt oder umbenannt
+                pfad = next((d["pfad"] for d in self.vorhanden(json.loads(info)) if os.path.exists(d["pfad"])), None)
+                if not pfad:
+                    continue
+                with self.sperre:
+                    self.db.execute("UPDATE apple_lied SET pfad = ? WHERE konto = ? AND schluessel = ?", (pfad, konto, schluessel))
+                    self.db.commit()
+            listen.setdefault(konto[6:], {})[pfad] = None
+        ordner = os.path.join(self.ablage, "_radio")
+        for name, pfade in listen.items():
+            text = "\n".join(["#EXTM3U", f"#PLAYLIST:{name}", *(os.path.relpath(p, ordner) for p in pfade)]) + "\n"
+            ziel = os.path.join(ordner, eingang.sauber(name) + ".m3u8")
+            if os.path.exists(ziel) and open(ziel, encoding="utf-8").read() == text:
+                continue
+            os.makedirs(ordner, exist_ok=True)
+            with open(ziel + ".neu", "w", encoding="utf-8") as f:
+                f.write(text)
+            os.replace(ziel + ".neu", ziel)
+            print(f"Radio {name}: {len(pfade)} Lieder", flush=True)
+
     def apple_stand(self, listen: bool = True, konto: str = "") -> dict:
         """Zahlen je Stand; mit `listen` auch die fehlenden und unklaren Lieder und die Wiedergabelisten."""
         with self.sperre:

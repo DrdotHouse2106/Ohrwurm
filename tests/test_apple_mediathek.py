@@ -110,6 +110,24 @@ class Test(unittest.TestCase):
         s.katalog.hole = lambda *a: None
         self.assertIsNone(s.erkennen({"titel": "x", "isrc": "X&limit=1#"}))
 
+    def test_radio(self):
+        """Ein Konto „radio:…“ wird zur Wiedergabeliste; umbenannte Dateien werden wiedergefunden, andere Konten nicht geschrieben."""
+        alt, neu, liste = (self.tmp.name + "/m/" + x for x in ("A/alt.flac", "A/neu.flac", "_radio/Test Radio.m3u8"))
+        os.makedirs(self.tmp.name + "/m/A"); open(alt, "w").close()
+        self.s.vorhanden = lambda info: [{"pfad": p} for p in (alt, neu) if os.path.exists(p)] if info["isrc"] == "A" else []
+        self.s.apple_lieder([{"titel": "Bad"}, {"titel": "Thriller"}], "radio:Test Radio")
+        self.s.apple_lieder([{"titel": "Bad"}], "nd:a")
+        self.warten()
+        self.s.radios_schreiben()
+        self.assertEqual(open(liste).read(), "#EXTM3U\n#PLAYLIST:Test Radio\n../A/alt.flac\n")
+        zeit = os.stat(liste).st_mtime_ns
+        self.s.radios_schreiben()
+        self.assertEqual(os.stat(liste).st_mtime_ns, zeit)   # unverändert: nicht neu schreiben
+        os.rename(alt, neu)
+        self.s.radios_schreiben()
+        self.assertIn("../A/neu.flac", open(liste).read())
+        self.assertEqual(os.listdir(self.tmp.name + "/m/_radio"), ["Test Radio.m3u8"])
+
     def test_alte_tabelle(self):
         os.makedirs(self.tmp.name + "/alt")
         v = sqlite3.connect(self.tmp.name + "/alt/ohrwurm.db")

@@ -42,6 +42,7 @@ def apple_fortsetzen(s, alle: int = 600):
         try:
             s.apple_starten()
             s.apple_nacht()
+            s.radios_schreiben()
         except Exception:
             traceback.print_exc()
         time.sleep(alle)
