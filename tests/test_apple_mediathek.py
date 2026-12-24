@@ -117,7 +117,7 @@ class Test(unittest.TestCase):
         self.s.vorhanden = lambda info: [{"pfad": p} for p in (alt, neu) if os.path.exists(p)] if info["isrc"] == "A" else []
         self.s.apple_lieder([{"titel": "Bad"}, {"titel": "Thriller"}], "radio:Test Radio")
         self.s.apple_lieder([{"titel": "Bad"}], "nd:a")
-        self.warten()
+        self.s._apple_lauf.join(5)
         self.s.radios_schreiben()
         self.assertEqual(open(liste).read(), "#EXTM3U\n#PLAYLIST:Test Radio\n../A/alt.flac\n")
         zeit = os.stat(liste).st_mtime_ns
