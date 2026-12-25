@@ -22,7 +22,7 @@ import urllib.request
 
 NAME = "Prowlarr (SABnzbd)"
 KATEGORIEN = [3000, 3010, 3040]   # Audio, MP3, Lossless: manche Indexer liefern nur mit Unterkategorie
-UNERWUENSCHT = {"remix", "remixes", "drumless", "instrumental", "instrumentals", "karaoke", "acapella", "tribute", "lullaby", "live", "cover", "covers"}
+UNERWUENSCHT = {"remix", "remixes", "drumless", "instrumental", "instrumentals", "karaoke", "acapella", "tribute", "lullaby", "live", "cover", "covers", "sped", "slowed", "nightcore"}
 NEU_SUCHEN = 6 * 3600          # offene Wünsche ohne Treffer
 ALT_NACH = 3 * 24 * 3600       # so alte Wünsche nur noch wöchentlich
 ALT_SUCHEN = 7 * 24 * 3600
