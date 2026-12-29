@@ -11,6 +11,14 @@ def lied(name, isrc, ms=200000, kuenstler="Michael Jackson"):
 
 
 class Test(unittest.TestCase):
+    def test_kuenstler_passt(self):
+        for gesucht, titel, kuenstler, passt in (
+                ("Musti", "Lied", "Must!", True), ("Muster", "Lied", "DJMUSTER", True),
+                ("Eva Beispiel", "Lied (feat. Eva Beispiel)", "Max Muster", True), ("The The", "Lied", "The The", True),
+                ("Пример", "Песня", "Пример", True), ("Muster", "Lied", "Eva Beispiel", False),
+                ("The Musters", "Lied", "The Others", False), (None, "Lied", "Max Muster", False)):
+            self.assertEqual(abgleich.kuenstler_passt(gesucht, titel, kuenstler), passt, gesucht)
+
     def test_einfach(self):
         self.assertEqual(abgleich.einfach("Billie Jean (2008 Remaster)"), "billiejean")
         self.assertEqual(abgleich.einfach("Beat It - Single Version"), "beatit")

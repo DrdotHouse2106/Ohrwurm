@@ -127,12 +127,14 @@ class Test(unittest.TestCase):
         self.s.katalog.hole = lambda pfad, *_: {"data": [alben[pfad.rsplit("/", 1)[1]]]} if "/albums/" in pfad else None
         self.assertEqual(self.s.heimat("X")["album"], "Random Access Memories")
         self.assertEqual(self.s.heimat("X", "Random Access Memories (10th Anniversary Edition)")["album"], "Random Access Memories (10th Anniversary Edition)")
-        songs = [{"attributes": {"name": "Touch", "isrc": i, "durationInMillis": 498960, "albumName": n}}
+        songs = [{"attributes": {"name": "Touch", "isrc": i, "durationInMillis": 498960, "albumName": n, "artistName": "Daft Punk"}}
                  for i, n in (("D", "Random Access Memories (Drumless Edition)"), ("X", "Random Access Memories"))]
         self.s.katalog.hole = lambda pfad, *_: {"results": {"songs": {"data": songs}}} if "/search" in pfad else {"data": [alben[pfad.rsplit("/", 1)[1]]]}
         gefragt = []
         self.s.heimat = lambda isrc, album=None: gefragt.append(isrc)
         self.s.erkennen({"titel": "Touch", "kuenstler": "Daft Punk", "dauer": 498.9})
+        self.assertEqual(gefragt, ["X"])
+        self.assertIsNone(self.s.erkennen({"titel": "Touch", "kuenstler": "Max Muster", "dauer": 498.9}))   # gleicher Titel, anderer Künstler
         self.assertEqual(gefragt, ["X"])
 
 

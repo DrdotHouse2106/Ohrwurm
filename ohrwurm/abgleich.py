@@ -18,6 +18,18 @@ def einfach(t: str | None) -> str:
     return re.sub(r"[^a-z0-9]+", "", t.replace("&", "and"))
 
 
+def _worte(t: str | None) -> set[str]:
+    t = unicodedata.normalize("NFKD", (t or "").lower().replace("!", "i").replace("$", "s"))
+    alle = set(re.findall(r"\w+", "".join(c for c in t if not unicodedata.combining(c))))
+    return {w for w in alle if len(w) > 2 and w not in ("the", "and", "und", "feat", "der", "die", "das", "los", "las")} or alle
+
+
+def kuenstler_passt(gesucht: str | None, titel: str | None, kuenstler: str | None) -> bool:
+    """Kommt ein Wort des gesuchten Künstlers beim Treffer vor? Auch als Gast im Titel („feat.“), „Musti“ = „Must!“, „Muster“ = „DJMUSTER“."""
+    dort = _worte(kuenstler) | _worte(titel)
+    return any(w in dort or len(w) > 3 and any(w in d for d in dort) for w in _worte(gesucht))
+
+
 @dataclass
 class Lied:
     isrc: str | None

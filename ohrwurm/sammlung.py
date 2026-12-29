@@ -78,7 +78,7 @@ class Sammlung:
         return self.lied_info(*min(kandidaten, key=lambda x: x[0])[1:]) if kandidaten else None
 
     def erkennen(self, t: dict) -> dict | None:
-        """Datei-Tags → Katalog-Lied (ISRC, sonst Suche nach Künstler + Titel mit passender Dauer)."""
+        """Datei-Tags → Katalog-Lied (ISRC, sonst Suche: Titel, Künstler und, falls bekannt, Dauer müssen passen)."""
         if re.fullmatch(r"[A-Z0-9]{12}", t.get("isrc") or "") and (h := self.heimat(t["isrc"], t.get("album"))):
             return h
         if not t.get("titel"):
@@ -87,6 +87,7 @@ class Sammlung:
         j = k.hole(f"/v1/catalog/{k.land}/search?" + urllib.parse.urlencode({"term": f"{t.get('kuenstler') or ''} {t['titel']}", "types": "songs", "limit": 10}))
         passend = [s["attributes"] for s in (j or {}).get("results", {}).get("songs", {}).get("data", [])
                    if abgleich.einfach(s["attributes"]["name"]) == abgleich.einfach(t["titel"])
+                   and abgleich.kuenstler_passt(t.get("kuenstler"), s["attributes"]["name"], s["attributes"].get("artistName"))
                    and (not t.get("dauer") or abs(s["attributes"].get("durationInMillis", 0) / 1000 - t["dauer"]) <= 3)]
         # Gleiche Länge heißt nicht gleiche Fassung (z. B. Drumless): Albumname der Datei zuerst, Sonderfassungen zuletzt.
         erlaubt = set(re.split(r"[^a-z0-9]+", f"{t['titel']} {t.get('album') or ''}".lower()))
